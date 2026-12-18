@@ -1,0 +1,60 @@
+# The Self Study scheduler's clock.
+#
+# A TEMPLATE. provision_pool.py writes it into <login>/sfs-clock/.github/
+# workflows/clock.yml on every pooled account, replacing 9,24,39,54 * * * * with a
+# schedule staggered by the account's position, so a few accounts together
+# tick the console every few minutes.
+#
+# WHY A PUBLIC REPO. GitHub Actions minutes and storage are only metered for
+# PRIVATE repositories; a public repository's runs are free. This job does one
+# curl, so on a private repo every tick would cost a whole billed minute -
+# ~2,900 minutes a month at this cadence, more than an account's entire free
+# allowance. Public, it costs nothing.
+#
+# WHAT IS PUBLIC HERE, AND WHY THAT IS FINE. This file and its run log. The log
+# shows only an HTTP status. The console URL and the tick token are SECRETS
+# (masked, and never given to a fork's pull request). The tick token is NOT the
+# platform's service token: the only thing it can do is ask a throttled,
+# idempotent scheduler to look at its schedule.
+#
+# The job only runs while the repo variable SFS_CLOCK is "on"; the console's
+# GitHub Ops page switches it on for a few healthy accounts and off for the
+# rest. A skipped job starts no runner. The console also re-enables this
+# workflow on every refresh, which undoes GitHub disabling scheduled workflows
+# in a repo with no commits for 60 days.
+
+name: clock
+
+on:
+  schedule:
+    - cron: '9,24,39,54 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sfs-clock
+  cancel-in-progress: true
+
+jobs:
+  tick:
+    if: vars.SFS_CLOCK == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Tick the Self Study scheduler
+        env:
+          CONSOLE: ${{ secrets.SFS_CONSOLE_URL }}
+          TOKEN: ${{ secrets.SFS_TICK_TOKEN }}
+        run: |
+          if [ -z "$CONSOLE" ] || [ -z "$TOKEN" ]; then
+            echo "SFS_CONSOLE_URL / SFS_TICK_TOKEN are not set on this repo."; exit 1
+          fi
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 120 \
+            -X POST -H "Authorization: Token $TOKEN" -H 'Content-Type: application/json' \
+            -d "{\"source\": \"clock:${GITHUB_REPOSITORY_OWNER}\"}" \
+            "${CONSOLE%/}/github-ops/api/clock/") || code=000
+          echo "The console answered $code."
+          # 200 is a tick; anything else is worth a red run, so it shows up in
+          # the console's All Actions runs tab.
+          [ "$code" = 200 ]
